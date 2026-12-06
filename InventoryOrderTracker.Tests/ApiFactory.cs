@@ -4,11 +4,13 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using InventoryOrderTracker.Api.Data;
 using InventoryOrderTracker.Api.Models;
+using InventoryOrderTracker.Api.Storage;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.IdentityModel.Protocols;
 using Microsoft.IdentityModel.Protocols.OpenIdConnect;
 
@@ -22,6 +24,9 @@ public class ApiFactory : WebApplicationFactory<Program>, IAsyncLifetime
 {
     private readonly string _databaseName = $"OrderTrackerTest_{Guid.NewGuid():N}";
     private string _connectionString = string.Empty;
+
+    /// <summary>What the API has written to file storage during this test class.</summary>
+    public InMemoryFileStore Files { get; } = new();
 
     public static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
@@ -37,17 +42,25 @@ public class ApiFactory : WebApplicationFactory<Program>, IAsyncLifetime
     {
         builder.UseSetting("ConnectionStrings:DefaultConnection", _connectionString);
 
+        // Satisfies startup; the store itself is replaced with an in-memory one below.
+        builder.UseSetting("Storage:ConnectionString", "UseDevelopmentStorage=true");
+
         // Real Entra token validation, pointed at a test tenant whose signing key we hold.
         builder.UseSetting("Auth:Mode", "Entra");
         builder.UseSetting("Entra:TenantId", TestTokens.TenantId);
         builder.UseSetting("Entra:ClientId", TestTokens.ClientId);
         builder.ConfigureServices(services =>
+        {
             services.PostConfigure<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme, options =>
             {
                 var metadata = new OpenIdConnectConfiguration { Issuer = TestTokens.Issuer };
                 metadata.SigningKeys.Add(TestTokens.SigningKey);
                 options.ConfigurationManager = new StaticConfigurationManager<OpenIdConnectConfiguration>(metadata);
-            }));
+            });
+
+            services.RemoveAll<IFileStore>();
+            services.AddSingleton<IFileStore>(Files);
+        });
     }
 
     /// <summary>
@@ -125,6 +138,20 @@ public static class ApiClientExtensions
 
     public static Task<HttpResponseMessage> AdvanceStatusAsync(this HttpClient client, int orderId, string? note = null) =>
         client.PutAsJsonAsync($"/api/orders/{orderId}/status", new { note });
+
+    /// <summary>Posts one file as multipart form data, the way a browser file input does.</summary>
+    public static Task<HttpResponseMessage> UploadAsync(this HttpClient client, string url, string fileName, byte[] content, string contentType = "application/octet-stream")
+    {
+        var file = new ByteArrayContent(content);
+        file.Headers.ContentType = new MediaTypeHeaderValue(contentType);
+        return client.PostAsync(url, new MultipartFormDataContent { { file, "file", fileName } });
+    }
+
+    public static Task<HttpResponseMessage> ImportProductsAsync(this HttpClient client, string csv, string fileName = "products.csv") =>
+        client.UploadAsync("/api/imports/products", fileName, System.Text.Encoding.UTF8.GetBytes(csv), "text/csv");
+
+    public static async Task<Product> GetProductBySkuAsync(this HttpClient client, string sku) =>
+        (await client.GetFromJsonAsync<List<Product>>("/api/products", ApiFactory.Json))!.Single(p => p.Sku == sku);
 
     public static async Task<T> ReadAsync<T>(this HttpResponseMessage response) =>
         (await response.Content.ReadFromJsonAsync<T>(ApiFactory.Json))!;

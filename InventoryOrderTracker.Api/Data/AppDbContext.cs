@@ -12,6 +12,8 @@ public class AppDbContext : DbContext
     public DbSet<Order> Orders => Set<Order>();
     public DbSet<OrderItem> OrderItems => Set<OrderItem>();
     public DbSet<StatusHistory> StatusHistories => Set<StatusHistory>();
+    public DbSet<ImportBatch> ImportBatches => Set<ImportBatch>();
+    public DbSet<OrderAttachment> OrderAttachments => Set<OrderAttachment>();
 
     /// <summary>Result rows of dbo.usp_ProductDemandReport; query with FromSql only.</summary>
     public DbSet<ProductDemandRow> ProductDemand => Set<ProductDemandRow>();
@@ -84,6 +86,28 @@ public class AppDbContext : DbContext
                 .HasConversion<string>()
                 .HasMaxLength(20);
             entity.Property(h => h.Note).HasMaxLength(500);
+        });
+
+        // ImportBatch
+        modelBuilder.Entity<ImportBatch>(entity =>
+        {
+            entity.Property(b => b.FileName).IsRequired().HasMaxLength(260);
+            entity.Property(b => b.BlobPrefix).IsRequired().HasMaxLength(100);
+            entity.Property(b => b.UploadedBy).IsRequired().HasMaxLength(200);
+        });
+
+        // OrderAttachment
+        modelBuilder.Entity<OrderAttachment>(entity =>
+        {
+            entity.Property(a => a.FileName).IsRequired().HasMaxLength(200);
+            entity.Property(a => a.ContentType).IsRequired().HasMaxLength(100);
+            entity.Property(a => a.BlobName).IsRequired().HasMaxLength(200);
+            entity.Property(a => a.UploadedBy).IsRequired().HasMaxLength(200);
+
+            entity.HasOne(a => a.Order)
+                .WithMany()
+                .HasForeignKey(a => a.OrderId)
+                .OnDelete(DeleteBehavior.Cascade);
         });
 
         // Stored procedure result: no table or view behind it.

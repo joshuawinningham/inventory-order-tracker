@@ -1,7 +1,9 @@
 using Microsoft.EntityFrameworkCore;
 using InventoryOrderTracker.Api.Auth;
 using InventoryOrderTracker.Api.Data;
+using InventoryOrderTracker.Api.Imports;
 using InventoryOrderTracker.Api.Middleware;
+using InventoryOrderTracker.Api.Storage;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -35,6 +37,8 @@ builder.Services.AddSwaggerGen(options =>
 });
 
 builder.AddOrderTrackerAuth();
+builder.AddOrderTrackerStorage();
+builder.Services.AddScoped<ProductImportService>();
 
 builder.Services.AddDbContext<AppDbContext>(options =>
     options.UseSqlServer(
@@ -63,7 +67,9 @@ builder.Services.AddCors(options =>
     {
         policy.WithOrigins(allowedOrigins)
               .AllowAnyHeader()
-              .AllowAnyMethod();
+              .AllowAnyMethod()
+              // Lets the browser read the file name of a downloaded export or attachment.
+              .WithExposedHeaders("Content-Disposition");
     });
 });
 
