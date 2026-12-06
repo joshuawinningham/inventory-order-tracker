@@ -42,6 +42,9 @@ public class ApiFactory : WebApplicationFactory<Program>, IAsyncLifetime
     {
         builder.UseSetting("ConnectionStrings:DefaultConnection", _connectionString);
 
+        // The tests send far more than a visitor would; RateLimitingTests covers the limit.
+        builder.UseSetting("RateLimiting:PermitLimit", "1000000");
+
         // Satisfies startup; the store itself is replaced with an in-memory one below.
         builder.UseSetting("Storage:ConnectionString", "UseDevelopmentStorage=true");
 
