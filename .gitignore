@@ -29,3 +29,6 @@ Thumbs.db
 # Project screenshots (local reference only), except the ones the README uses
 *.png
 !docs/*.png
+
+# Local development services (generated sa password for the local SQL container)
+.dev-services.env
