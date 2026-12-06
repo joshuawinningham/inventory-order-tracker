@@ -65,6 +65,20 @@ public class OrdersApiTests : IClassFixture<ApiFactory>
     }
 
     [Fact]
+    public async Task CreateOrder_UnderConcurrency_NeverOversells()
+    {
+        var product = await _client.CreateProductAsync(quantityOnHand: 10);
+
+        // 30 buyers race for 10 units, one unit each.
+        var responses = await Task.WhenAll(
+            Enumerable.Range(0, 30).Select(_ => _client.CreateOrderAsync((product.Id, 1))));
+
+        Assert.Equal(10, responses.Count(r => r.StatusCode == HttpStatusCode.Created));
+        Assert.Equal(20, responses.Count(r => r.StatusCode == HttpStatusCode.BadRequest));
+        Assert.Equal(0, (await _client.GetProductAsync(product.Id)).QuantityOnHand);
+    }
+
+    [Fact]
     public async Task CreateOrder_ForUnknownProduct_IsRejected()
     {
         var response = await _client.CreateOrderAsync((999_999, 1));

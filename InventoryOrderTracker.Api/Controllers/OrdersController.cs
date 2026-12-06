@@ -65,26 +65,37 @@ public class OrdersController : ControllerBase
         await using var transaction = await _db.Database.BeginTransactionAsync();
 
         var now = DateTime.UtcNow;
-        var orderItems = new List<OrderItem>();
 
-        foreach (var item in dto.Items)
+        // Each line is checked and deducted by a single UPDATE ... WHERE QuantityOnHand >= @qty.
+        // Reading the quantity first and writing it back would let two concurrent orders
+        // both pass the check and oversell. Lines are taken in product order so that two
+        // orders for the same products lock them in the same sequence.
+        foreach (var item in dto.Items.OrderBy(i => i.ProductId))
         {
-            var product = await _db.Products.FindAsync(item.ProductId);
+            var deducted = await _db.Products
+                .Where(p => p.Id == item.ProductId && p.QuantityOnHand >= item.Quantity)
+                .ExecuteUpdateAsync(update => update
+                    .SetProperty(p => p.QuantityOnHand, p => p.QuantityOnHand - item.Quantity)
+                    .SetProperty(p => p.UpdatedAt, now));
+
+            if (deducted == 1)
+                continue;
+
+            // Leaving without committing rolls back any lines already deducted.
+            var product = await _db.Products.AsNoTracking().FirstOrDefaultAsync(p => p.Id == item.ProductId);
             if (product == null)
                 return BadRequest(new { message = $"Product with ID {item.ProductId} not found.", code = "PRODUCT_NOT_FOUND" });
 
-            if (product.QuantityOnHand < item.Quantity)
-                return BadRequest(new { message = $"Insufficient stock for '{product.Name}'. Available: {product.QuantityOnHand}, Requested: {item.Quantity}.", code = "INSUFFICIENT_STOCK" });
-
-            product.QuantityOnHand -= item.Quantity;
-            product.UpdatedAt = now;
-
-            orderItems.Add(new OrderItem
-            {
-                ProductId = item.ProductId,
-                Quantity = item.Quantity
-            });
+            return BadRequest(new { message = $"Insufficient stock for '{product.Name}'. Available: {product.QuantityOnHand}, Requested: {item.Quantity}.", code = "INSUFFICIENT_STOCK" });
         }
+
+        // Track the products (with their new quantities) so the response includes them.
+        var productIds = dto.Items.Select(i => i.ProductId).Distinct().ToList();
+        await _db.Products.Where(p => productIds.Contains(p.Id)).LoadAsync();
+
+        var orderItems = dto.Items
+            .Select(i => new OrderItem { ProductId = i.ProductId, Quantity = i.Quantity })
+            .ToList();
 
         var order = new Order
         {
