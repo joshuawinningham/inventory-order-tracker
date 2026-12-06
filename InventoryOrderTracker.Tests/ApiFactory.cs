@@ -5,46 +5,44 @@ using InventoryOrderTracker.Api.Data;
 using InventoryOrderTracker.Api.Models;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
-using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace InventoryOrderTracker.Tests;
 
 /// <summary>
-/// Boots the real API in memory against a private SQLite database. Startup runs the
-/// EF Core migrations and seed data exactly as production does.
+/// Boots the real API in memory against its own SQL Server database. Startup runs the
+/// EF Core migrations and seed data exactly as local development does.
 /// </summary>
-public class ApiFactory : WebApplicationFactory<Program>
+public class ApiFactory : WebApplicationFactory<Program>, IAsyncLifetime
 {
-    // An in-memory SQLite database lives only as long as its connection stays open.
-    private readonly SqliteConnection _connection = new("DataSource=:memory:");
+    private readonly string _databaseName = $"OrderTrackerTest_{Guid.NewGuid():N}";
+    private string _connectionString = string.Empty;
 
     public static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
         Converters = { new JsonStringEnumConverter() }
     };
 
-    public ApiFactory()
+    public async Task InitializeAsync()
     {
-        _connection.Open();
+        _connectionString = await TestSqlServer.CreateDatabaseAsync(_databaseName);
     }
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
-        builder.ConfigureServices(services =>
-        {
-            services.RemoveAll<DbContextOptions<AppDbContext>>();
-            services.AddDbContext<AppDbContext>(options => options.UseSqlite(_connection));
-        });
+        builder.UseSetting("ConnectionStrings:DefaultConnection", _connectionString);
     }
 
-    protected override void Dispose(bool disposing)
+    async Task IAsyncLifetime.DisposeAsync()
     {
-        base.Dispose(disposing);
-        if (disposing)
-            _connection.Dispose();
+        // Drop the per-class database so repeated runs don't pile up on a shared server.
+        if (_connectionString.Length > 0)
+        {
+            var options = new DbContextOptionsBuilder<AppDbContext>().UseSqlServer(_connectionString).Options;
+            await using var db = new AppDbContext(options);
+            await db.Database.EnsureDeletedAsync();
+        }
+        await base.DisposeAsync();
     }
 }
 

@@ -15,7 +15,7 @@ public class AppDbContext : DbContext
 
     protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder)
     {
-        // SQLite stores no time zone, so values come back as DateTimeKind.Unspecified and
+        // datetime2 stores no time zone, so values come back as DateTimeKind.Unspecified and
         // serialize without a "Z". Everything is written as UTC, so mark it UTC on the way out.
         configurationBuilder.Properties<DateTime>().HaveConversion<UtcDateTimeConverter>();
     }

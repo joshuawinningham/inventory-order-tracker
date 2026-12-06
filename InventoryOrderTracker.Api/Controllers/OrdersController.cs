@@ -53,6 +53,15 @@ public class OrdersController : ControllerBase
     [HttpPost]
     public async Task<ActionResult<Order>> CreateOrder(CreateOrderDto dto)
     {
+        // The retrying execution strategy has to own the whole transaction so that a
+        // transient failure replays every statement, not only the one that failed.
+        var strategy = _db.Database.CreateExecutionStrategy();
+        return await strategy.ExecuteAsync(() => CreateOrderInTransaction(dto));
+    }
+
+    private async Task<ActionResult<Order>> CreateOrderInTransaction(CreateOrderDto dto)
+    {
+        _db.ChangeTracker.Clear();
         await using var transaction = await _db.Database.BeginTransactionAsync();
 
         var now = DateTime.UtcNow;
