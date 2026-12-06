@@ -1,5 +1,7 @@
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using InventoryOrderTracker.Api.Auth;
 using InventoryOrderTracker.Api.Data;
 using InventoryOrderTracker.Api.Models;
 using InventoryOrderTracker.Api.Models.DTOs;
@@ -18,12 +20,14 @@ public class ProductsController : ControllerBase
     }
 
     [HttpGet]
+    [AllowAnonymous]
     public async Task<ActionResult<List<Product>>> GetAll()
     {
         return await _db.Products.ToListAsync();
     }
 
     [HttpGet("{id}")]
+    [AllowAnonymous]
     public async Task<ActionResult<Product>> GetById(int id)
     {
         var product = await _db.Products.FindAsync(id);
@@ -32,6 +36,7 @@ public class ProductsController : ControllerBase
     }
 
     [HttpPost]
+    [Authorize(Policy = Policies.CanManage)]
     public async Task<ActionResult<Product>> Create(CreateProductDto dto)
     {
         if (await _db.Products.AnyAsync(p => p.Sku == dto.Sku))
@@ -54,6 +59,7 @@ public class ProductsController : ControllerBase
     }
 
     [HttpPut("{id}")]
+    [Authorize(Policy = Policies.CanManage)]
     public async Task<ActionResult<Product>> Update(int id, UpdateProductDto dto)
     {
         var product = await _db.Products.FindAsync(id);
@@ -74,6 +80,7 @@ public class ProductsController : ControllerBase
     }
 
     [HttpGet("low-stock")]
+    [AllowAnonymous]
     public async Task<ActionResult<List<Product>>> GetLowStock()
     {
         return await _db.Products

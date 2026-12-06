@@ -1,11 +1,16 @@
+using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using InventoryOrderTracker.Api.Data;
 using InventoryOrderTracker.Api.Models;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.IdentityModel.Protocols;
+using Microsoft.IdentityModel.Protocols.OpenIdConnect;
 
 namespace InventoryOrderTracker.Tests;
 
@@ -31,7 +36,48 @@ public class ApiFactory : WebApplicationFactory<Program>, IAsyncLifetime
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         builder.UseSetting("ConnectionStrings:DefaultConnection", _connectionString);
+
+        // Real Entra token validation, pointed at a test tenant whose signing key we hold.
+        builder.UseSetting("Auth:Mode", "Entra");
+        builder.UseSetting("Entra:TenantId", TestTokens.TenantId);
+        builder.UseSetting("Entra:ClientId", TestTokens.ClientId);
+        builder.ConfigureServices(services =>
+            services.PostConfigure<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme, options =>
+            {
+                var metadata = new OpenIdConnectConfiguration { Issuer = TestTokens.Issuer };
+                metadata.SigningKeys.Add(TestTokens.SigningKey);
+                options.ConfigurationManager = new StaticConfigurationManager<OpenIdConnectConfiguration>(metadata);
+            }));
     }
+
+    /// <summary>
+    /// CreateClient() returns a client signed in as a Manager, which is what the tests of
+    /// business rules need. Use the methods below to act as someone else.
+    /// </summary>
+    protected override void ConfigureClient(HttpClient client)
+    {
+        base.ConfigureClient(client);
+        client.DefaultRequestHeaders.Authorization = Bearer(TestTokens.Create("Manager", "Test Manager"));
+    }
+
+    public HttpClient CreateClientAs(string? role, string name = "Test User") =>
+        CreateClientWithToken(TestTokens.Create(role, name));
+
+    public HttpClient CreateClientWithToken(string token)
+    {
+        var client = CreateClient();
+        client.DefaultRequestHeaders.Authorization = Bearer(token);
+        return client;
+    }
+
+    public HttpClient CreateAnonymousClient()
+    {
+        var client = CreateClient();
+        client.DefaultRequestHeaders.Authorization = null;
+        return client;
+    }
+
+    private static AuthenticationHeaderValue Bearer(string token) => new("Bearer", token);
 
     async Task IAsyncLifetime.DisposeAsync()
     {

@@ -1,5 +1,7 @@
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using InventoryOrderTracker.Api.Auth;
 using InventoryOrderTracker.Api.Data;
 using InventoryOrderTracker.Api.Models;
 using InventoryOrderTracker.Api.Models.DTOs;
@@ -18,6 +20,7 @@ public class OrdersController : ControllerBase
     }
 
     [HttpGet]
+    [AllowAnonymous]
     public async Task<ActionResult<List<Order>>> GetOrders([FromQuery] OrderStatus? status)
     {
         var query = _db.Orders
@@ -35,6 +38,7 @@ public class OrdersController : ControllerBase
     }
 
     [HttpGet("{id}")]
+    [AllowAnonymous]
     public async Task<ActionResult<Order>> GetOrder(int id)
     {
         var order = await _db.Orders
@@ -51,6 +55,7 @@ public class OrdersController : ControllerBase
     }
 
     [HttpPost]
+    [Authorize(Policy = Policies.CanManage)]
     public async Task<ActionResult<Order>> CreateOrder(CreateOrderDto dto)
     {
         // The retrying execution strategy has to own the whole transaction so that a
@@ -124,6 +129,7 @@ public class OrdersController : ControllerBase
     }
 
     [HttpPut("{id}/status")]
+    [Authorize(Policy = Policies.CanManage)]
     public async Task<ActionResult<Order>> UpdateOrderStatus(int id, UpdateOrderStatusDto dto)
     {
         var order = await _db.Orders
@@ -156,6 +162,7 @@ public class OrdersController : ControllerBase
     }
 
     [HttpGet("{id}/history")]
+    [AllowAnonymous]
     public async Task<ActionResult<List<StatusHistory>>> GetOrderHistory(int id)
     {
         var orderExists = await _db.Orders.AnyAsync(o => o.Id == id);

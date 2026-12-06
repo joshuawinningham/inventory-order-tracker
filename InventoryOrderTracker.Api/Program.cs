@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using InventoryOrderTracker.Api.Auth;
 using InventoryOrderTracker.Api.Data;
 using InventoryOrderTracker.Api.Middleware;
 
@@ -14,7 +15,26 @@ builder.Services.AddControllers()
             new System.Text.Json.Serialization.JsonStringEnumConverter());
     });
 builder.Services.AddEndpointsApiExplorer();
-builder.Services.AddSwaggerGen();
+builder.Services.AddSwaggerGen(options =>
+{
+    // Lets Swagger UI send a token: paste one into "Authorize" to try the protected endpoints.
+    var bearer = new Microsoft.OpenApi.Models.OpenApiSecurityScheme
+    {
+        Type = Microsoft.OpenApi.Models.SecuritySchemeType.Http,
+        Scheme = "bearer",
+        BearerFormat = "JWT",
+        Description = "Microsoft Entra ID access token. Reading products and orders needs none.",
+        Reference = new Microsoft.OpenApi.Models.OpenApiReference
+        {
+            Type = Microsoft.OpenApi.Models.ReferenceType.SecurityScheme,
+            Id = "Bearer",
+        },
+    };
+    options.AddSecurityDefinition("Bearer", bearer);
+    options.AddSecurityRequirement(new Microsoft.OpenApi.Models.OpenApiSecurityRequirement { [bearer] = Array.Empty<string>() });
+});
+
+builder.AddOrderTrackerAuth();
 
 builder.Services.AddDbContext<AppDbContext>(options =>
     options.UseSqlServer(
@@ -68,10 +88,13 @@ if (!app.Environment.IsProduction())
 }
 
 app.UseCors();
+app.UseAuthentication();
+app.UseAuthorization();
 app.MapControllers();
 
-app.MapGet("/", () => Results.Redirect("/swagger"));
-app.MapGet("/health", () => Results.Ok(new { status = "healthy" }));
+app.MapGet("/", () => Results.Redirect("/swagger")).AllowAnonymous();
+// Deliberately does not touch the database, so health probes never wake a paused one.
+app.MapGet("/health", () => Results.Ok(new { status = "healthy" })).AllowAnonymous();
 
 app.Run();
 

@@ -1,5 +1,7 @@
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using InventoryOrderTracker.Api.Auth;
 using InventoryOrderTracker.Api.Data;
 using InventoryOrderTracker.Api.Models;
 
@@ -21,6 +23,7 @@ public class ReportsController : ControllerBase
     /// Computed in the database by the stored procedure dbo.usp_ProductDemandReport.
     /// </summary>
     [HttpGet("product-demand")]
+    [AllowAnonymous]
     public async Task<ActionResult<List<ProductDemandRow>>> GetProductDemand([FromQuery] int days = 30)
     {
         if (days is < 1 or > 365)
