@@ -62,6 +62,18 @@ require_azure() {
   echo "Azure subscription: $(az account show --query name -o tsv)"
 }
 
+# PATCHes a Microsoft Graph object with the JSON on stdin.
+graph_patch() {
+  local body
+  body=$(mktemp)
+  cat > "$body"
+  local status=0
+  az rest --method PATCH --uri "https://graph.microsoft.com/v1.0/$1" \
+    --headers "Content-Type=application/json" --body "@$body" >/dev/null || status=$?
+  rm -f "$body"
+  return $status
+}
+
 # ------------------------------------------------------------
 # Entra ID app registration: one registration is both the sign-in client for the React
 # app and the API that tokens are issued for. Idempotent.
@@ -96,10 +108,7 @@ JSON
 )
 
   # No client secret and no implicit flow: the browser uses authorization code + PKCE.
-  az rest --method PATCH \
-    --uri "https://graph.microsoft.com/v1.0/applications/$app_object_id" \
-    --headers "Content-Type=application/json" \
-    --body @- >/dev/null <<JSON
+  graph_patch "applications/$app_object_id" <<JSON
 {
   "identifierUris": ["api://$APP_CLIENT_ID"],
   "api": { $api_block },
@@ -121,10 +130,7 @@ JSON
 JSON
 
   # The web app is pre-authorized for its own API, so users are not shown a consent screen.
-  az rest --method PATCH \
-    --uri "https://graph.microsoft.com/v1.0/applications/$app_object_id" \
-    --headers "Content-Type=application/json" \
-    --body @- >/dev/null <<JSON || echo "Note: could not pre-authorize the web app; users may see a one-time consent screen."
+  graph_patch "applications/$app_object_id" <<JSON || echo "Note: could not pre-authorize the web app; users may see a one-time consent screen."
 {
   "api": {
     $api_block,
@@ -349,14 +355,14 @@ status() {
   echo "UI:   $UI_ORIGIN"
   echo "API:  $API_URL   (Swagger: $API_URL/swagger)"
 
-  say "Azure cost this month"
+  say "Azure cost this month (amount, service, currency)"
   local sub
   sub=$(az account show --query id -o tsv)
   az rest --method POST \
     --uri "https://management.azure.com/subscriptions/$sub/providers/Microsoft.CostManagement/query?api-version=2023-11-01" \
     --headers "Content-Type=application/json" \
     --body '{"type":"ActualCost","timeframe":"MonthToDate","dataset":{"granularity":"None","aggregation":{"totalCost":{"name":"Cost","function":"Sum"}},"grouping":[{"type":"Dimension","name":"ServiceName"}]}}' \
-    --query "properties.rows[].join(' ', [to_string([0]), [2], [1]])" -o tsv \
+    --query "properties.rows" -o tsv \
     || echo "(Cost data is not available yet. A new subscription can take a day or two.)"
 
   say "Free database allowance left this month (vCore-seconds, of 100,000)"
