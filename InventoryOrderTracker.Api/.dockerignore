@@ -2,3 +2,7 @@ bin/
 obj/
 .vs/
 *.db*
+Dockerfile
+.dockerignore
+appsettings.Development.json
+Properties/

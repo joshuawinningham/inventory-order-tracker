@@ -1,222 +1,381 @@
 #!/bin/bash
-set -e
+set -euo pipefail
 
 # ============================================================
-# Order Tracker - AWS Deployment Script
+# Order Tracker deployment
+#
+#   UI  -> AWS S3 + CloudFront
+#   API -> Azure Container Apps (image built by GitHub Actions, pulled from ghcr.io)
+#
+# Usage:
+#   ./deploy.sh api                    Create or update everything in Azure, then apply
+#                                      database migrations. Safe to run again.
+#   ./deploy.sh ui                     Build the React app against the Azure API and
+#                                      publish it to S3 + CloudFront.
+#   ./deploy.sh all                    api, then ui.
+#   ./deploy.sh grant USER ROLE        Give a directory user the Manager or Viewer role.
+#   ./deploy.sh status                 URLs, this month's Azure cost, free database time left.
 #
 # Prerequisites:
-#   - AWS CLI configured (aws configure)
-#   - Docker installed and running
-#   - npm installed
-#   - AWS account must be active (not blocked for compute)
+#   - az login        (Azure; the signed-in user becomes the database admin)
+#   - aws configure   (AWS; only needed for "ui")
+#   - .NET 8 SDK, Node.js, and the commit you are deploying pushed to GitHub so that
+#     Actions has built its image
 #
-# Resources already created:
-#   - ECR repo: order-tracker-api
-#   - S3 bucket: order-tracker-ui-482817994966
-#   - IAM role: AppRunnerECRAccessRole
+# Nothing tenant-specific is stored in this repository. Tenant and client IDs are read
+# from the signed-in Azure account at deploy time; the UI build receives them through a
+# git-ignored .env.production.
 # ============================================================
 
-ACCOUNT_ID=482817994966
-REGION=us-east-1
-ECR_REGISTRY=$ACCOUNT_ID.dkr.ecr.$REGION.amazonaws.com
-ECR_IMAGE=$ECR_REGISTRY/order-tracker-api:latest
-S3_BUCKET=order-tracker-ui-$ACCOUNT_ID
-ACCESS_ROLE_ARN="arn:aws:iam::482817994966:role/AppRunnerECRAccessRole"
+cd "$(dirname "$0")"
 
-echo "=== Step 1: Build and push API Docker image ==="
-cd InventoryOrderTracker.Api
-aws ecr get-login-password --region $REGION | docker login --username AWS --password-stdin $ECR_REGISTRY
-DOCKER_BUILDKIT=1 docker build --platform linux/amd64 --provenance=false --sbom=false -t order-tracker-api .
-docker tag order-tracker-api:latest $ECR_IMAGE
-docker push $ECR_IMAGE
-cd ..
+# ---- Azure ----
+RESOURCE_GROUP="${AZURE_RESOURCE_GROUP:-order-tracker}"
+LOCATION="${AZURE_LOCATION:-eastus2}"
+SQL_LOCATION="${AZURE_SQL_LOCATION:-$LOCATION}"
+DEPLOYMENT_NAME="order-tracker"
+ENTRA_APP_NAME="Inventory Order Tracker"
+IMAGE_REPO="joshuawinningham/inventory-order-tracker-api"
+BUDGET_AMOUNT="${BUDGET_AMOUNT:-10}"
 
-echo ""
-echo "=== Step 2: Deploy API to App Runner ==="
-# Create or find auto-scaling config (MinSize=1, MaxSize=1)
-AUTOSCALING_ARN=$(aws apprunner create-auto-scaling-configuration \
-  --auto-scaling-configuration-name order-tracker-scaling \
-  --min-size 1 \
-  --max-size 1 \
-  --max-concurrency 100 \
-  --region $REGION \
-  --query 'AutoScalingConfiguration.AutoScalingConfigurationArn' --output text 2>/dev/null || \
-  aws apprunner list-auto-scaling-configurations \
-  --auto-scaling-configuration-name order-tracker-scaling \
-  --latest-only \
-  --region $REGION \
-  --query 'AutoScalingConfigurationSummaryList[0].AutoScalingConfigurationArn' --output text)
-echo "Auto-scaling config: $AUTOSCALING_ARN"
+# Fixed IDs for the two app roles and the API permission. They only need to be unique
+# inside the app registration, so they are the same in every tenant and are not secrets.
+ROLE_MANAGER_ID="c955b12a-e3a8-44c6-b550-36ce0b7f2895"
+ROLE_VIEWER_ID="132eb6f4-55a8-4c93-bff5-7d1ff1f4bd0a"
+SCOPE_ID="96830090-e6d2-47f5-932f-1e299a0b50bc"
 
-# Write source config to temp file to avoid shell escaping issues
-cat > /tmp/apprunner-source.json << ENDJSON
-{
-  "AuthenticationConfiguration": {"AccessRoleArn": "$ACCESS_ROLE_ARN"},
-  "AutoDeploymentsEnabled": false,
-  "ImageRepository": {
-    "ImageIdentifier": "$ECR_IMAGE",
-    "ImageRepositoryType": "ECR",
-    "ImageConfiguration": {
-      "Port": "8080",
-      "RuntimeEnvironmentVariables": {
-        "ASPNETCORE_ENVIRONMENT": "Production",
-        "CORS_ALLOWED_ORIGINS": "PLACEHOLDER"
-      }
-    }
-  }
-}
-ENDJSON
+# ---- AWS (UI hosting; created once, never removed by this script) ----
+AWS_ACCOUNT_ID=482817994966
+AWS_REGION=us-east-1
+S3_BUCKET=order-tracker-ui-$AWS_ACCOUNT_ID
+UI_ORIGIN="${UI_ORIGIN:-https://d1t1jyx1chuvoh.cloudfront.net}"
 
-wait_for_service() {
-  while true; do
-    STATUS=$(aws apprunner describe-service --service-arn "$SERVICE_ARN" --query 'Service.Status' --output text)
-    echo "  $(date +%H:%M:%S) Status: $STATUS"
-    if [ "$STATUS" = "RUNNING" ]; then break; fi
-    if [ "$STATUS" = "CREATE_FAILED" ] || [ "$STATUS" = "UPDATE_FAILED" ]; then echo "FAILED! Check CloudWatch logs."; exit 1; fi
-    sleep 30
-  done
+say()  { printf '\n=== %s ===\n' "$*"; }
+fail() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
+
+# az prints Python warnings on stderr with some Python versions; keep output readable.
+az() { command az "$@" 2> >(grep -v -E 'SyntaxWarning|excludedActions' >&2); }
+
+require_azure() {
+  command -v az >/dev/null || fail "The Azure CLI is not installed (brew install azure-cli)."
+  az account show >/dev/null 2>&1 || fail "Not signed in to Azure. Run: az login"
+  echo "Azure subscription: $(az account show --query name -o tsv)"
 }
 
-# Check if service already exists — update in place instead of delete/recreate
-EXISTING=$(aws apprunner list-services --query 'ServiceSummaryList[?ServiceName==`order-tracker-api`].ServiceArn' --output text 2>/dev/null)
-if [ -n "$EXISTING" ] && [ "$EXISTING" != "None" ]; then
-  echo "Existing service found — updating in place..."
-  SERVICE_ARN="$EXISTING"
-  API_URL=$(aws apprunner describe-service --service-arn "$SERVICE_ARN" --query 'Service.ServiceUrl' --output text)
-  aws apprunner update-service \
-    --service-arn "$SERVICE_ARN" \
-    --source-configuration file:///tmp/apprunner-source.json \
-    --auto-scaling-configuration-arn "$AUTOSCALING_ARN" \
-    --health-check-configuration '{"Protocol": "HTTP", "Path": "/health", "Interval": 20, "Timeout": 10, "HealthyThreshold": 1, "UnhealthyThreshold": 10}' \
-    >/dev/null 2>&1
-  # update-service only re-pulls the image when the source config changes. The tag is
-  # always :latest, so explicitly deploy the image just pushed once the update settles.
-  echo "Waiting for config update, then deploying the new image..."
-  wait_for_service
-  aws apprunner start-deployment --service-arn "$SERVICE_ARN" >/dev/null
-else
-  echo "No existing service — creating new..."
-  API_URL=$(aws apprunner create-service \
-    --service-name order-tracker-api \
-    --source-configuration file:///tmp/apprunner-source.json \
-    --instance-configuration '{"Cpu": "0.25 vCPU", "Memory": "0.5 GB"}' \
-    --auto-scaling-configuration-arn "$AUTOSCALING_ARN" \
-    --health-check-configuration '{"Protocol": "HTTP", "Path": "/health", "Interval": 20, "Timeout": 10, "HealthyThreshold": 1, "UnhealthyThreshold": 10}' \
-    --region $REGION \
-    --query 'Service.ServiceUrl' --output text)
-  SERVICE_ARN=$(aws apprunner list-services --query 'ServiceSummaryList[?ServiceName==`order-tracker-api`].ServiceArn' --output text)
-fi
+# ------------------------------------------------------------
+# Entra ID app registration: one registration is both the sign-in client for the React
+# app and the API that tokens are issued for. Idempotent.
+# ------------------------------------------------------------
+entra_setup() {
+  say "Entra ID app registration"
 
-echo "API URL: https://$API_URL"
-echo "Waiting for deployment (this takes ~3-10 minutes)..."
-sleep 5
-wait_for_service
-echo "API is RUNNING!"
+  APP_CLIENT_ID=$(az ad app list --display-name "$ENTRA_APP_NAME" --query "[0].appId" -o tsv)
+  if [ -z "$APP_CLIENT_ID" ]; then
+    # AzureADMyOrg = single tenant: only accounts in this directory can sign in.
+    APP_CLIENT_ID=$(az ad app create --display-name "$ENTRA_APP_NAME" \
+      --sign-in-audience AzureADMyOrg --query appId -o tsv)
+    echo "Created app registration."
+  fi
+  local app_object_id
+  app_object_id=$(az ad app show --id "$APP_CLIENT_ID" --query id -o tsv)
 
-# Verify health
-echo "Verifying health endpoint..."
-curl -sf "https://$API_URL/health" && echo " OK" || echo " WARNING: health check returned error"
-
-echo ""
-echo "=== Step 3: Build and deploy frontend ==="
-cd order-tracker-ui
-echo "VITE_API_URL=https://$API_URL" > .env.production
-npm run build
-aws s3 sync dist/ s3://$S3_BUCKET/ --delete
-cd ..
-
-echo ""
-echo "=== Step 4: CloudFront distribution ==="
-OAC_ID="EQQ2ABRAWTV8K"
-
-# Check if a CloudFront distribution already exists for this S3 bucket
-CF_DIST_ID=$(aws cloudfront list-distributions \
-  --query "DistributionList.Items[?Origins.Items[0].DomainName=='$S3_BUCKET.s3.us-east-1.amazonaws.com'].Id | [0]" \
-  --output text 2>/dev/null)
-
-if [ -n "$CF_DIST_ID" ] && [ "$CF_DIST_ID" != "None" ]; then
-  echo "Existing CloudFront distribution found: $CF_DIST_ID"
-  CF_DOMAIN=$(aws cloudfront get-distribution --id "$CF_DIST_ID" --query 'Distribution.DomainName' --output text)
-  # Invalidate cache so new frontend is served immediately
-  aws cloudfront create-invalidation --distribution-id "$CF_DIST_ID" --paths "/*" >/dev/null 2>&1
-  echo "Cache invalidated."
-else
-  echo "Creating new CloudFront distribution..."
-  CF_RESULT=$(aws cloudfront create-distribution \
-    --distribution-config "{
-      \"CallerReference\": \"order-tracker-$(date +%s)\",
-      \"Comment\": \"Order Tracker UI\",
-      \"DefaultCacheBehavior\": {
-        \"TargetOriginId\": \"S3-order-tracker-ui\",
-        \"ViewerProtocolPolicy\": \"redirect-to-https\",
-        \"AllowedMethods\": {\"Quantity\": 2, \"Items\": [\"GET\", \"HEAD\"], \"CachedMethods\": {\"Quantity\": 2, \"Items\": [\"GET\", \"HEAD\"]}},
-        \"ForwardedValues\": {\"QueryString\": false, \"Cookies\": {\"Forward\": \"none\"}},
-        \"Compress\": true,
-        \"MinTTL\": 0, \"DefaultTTL\": 86400, \"MaxTTL\": 31536000
-      },
-      \"Origins\": {\"Quantity\": 1, \"Items\": [{\"Id\": \"S3-order-tracker-ui\", \"DomainName\": \"$S3_BUCKET.s3.us-east-1.amazonaws.com\", \"OriginAccessControlId\": \"$OAC_ID\", \"S3OriginConfig\": {\"OriginAccessIdentity\": \"\"}}]},
-      \"Enabled\": true,
-      \"DefaultRootObject\": \"index.html\",
-      \"CustomErrorResponses\": {\"Quantity\": 1, \"Items\": [{\"ErrorCode\": 403, \"ResponseCode\": \"200\", \"ResponsePagePath\": \"/index.html\", \"ErrorCachingMinTTL\": 10}]}
-    }" \
-    --query 'Distribution.{Domain:DomainName,Id:Id}' --output json)
-
-  CF_DOMAIN=$(echo "$CF_RESULT" | python3 -c "import sys,json; print(json.load(sys.stdin)['Domain'])")
-  CF_DIST_ID=$(echo "$CF_RESULT" | python3 -c "import sys,json; print(json.load(sys.stdin)['Id'])")
-
-  # Grant CloudFront access to S3 bucket
-  aws s3api put-bucket-policy --bucket $S3_BUCKET --policy "{
-    \"Version\": \"2012-10-17\",
-    \"Statement\": [{
-      \"Sid\": \"AllowCloudFrontServicePrincipalReadOnly\",
-      \"Effect\": \"Allow\",
-      \"Principal\": {\"Service\": \"cloudfront.amazonaws.com\"},
-      \"Action\": \"s3:GetObject\",
-      \"Resource\": \"arn:aws:s3:::$S3_BUCKET/*\",
-      \"Condition\": {\"StringEquals\": {\"AWS:SourceArn\": \"arn:aws:cloudfront::$ACCOUNT_ID:distribution/$CF_DIST_ID\"}}
+  local api_block
+  api_block=$(cat <<JSON
+"requestedAccessTokenVersion": 2,
+    "oauth2PermissionScopes": [{
+      "id": "$SCOPE_ID",
+      "value": "access_as_user",
+      "type": "User",
+      "isEnabled": true,
+      "adminConsentDisplayName": "Use the Order Tracker API",
+      "adminConsentDescription": "Lets the Order Tracker web app call its API as the signed-in user.",
+      "userConsentDisplayName": "Use the Order Tracker API",
+      "userConsentDescription": "Lets the Order Tracker web app call its API as you."
     }]
-  }"
-fi
+JSON
+)
 
-echo "CloudFront domain: https://$CF_DOMAIN"
-
-echo ""
-echo "=== Step 5: Update CORS with CloudFront domain ==="
-cat > /tmp/apprunner-update.json << ENDJSON
+  # No client secret and no implicit flow: the browser uses authorization code + PKCE.
+  az rest --method PATCH \
+    --uri "https://graph.microsoft.com/v1.0/applications/$app_object_id" \
+    --headers "Content-Type=application/json" \
+    --body @- >/dev/null <<JSON
 {
-  "AuthenticationConfiguration": {"AccessRoleArn": "$ACCESS_ROLE_ARN"},
-  "AutoDeploymentsEnabled": false,
-  "ImageRepository": {
-    "ImageIdentifier": "$ECR_IMAGE",
-    "ImageRepositoryType": "ECR",
-    "ImageConfiguration": {
-      "Port": "8080",
-      "RuntimeEnvironmentVariables": {
-        "ASPNETCORE_ENVIRONMENT": "Production",
-        "CORS_ALLOWED_ORIGINS": "https://$CF_DOMAIN"
-      }
+  "identifierUris": ["api://$APP_CLIENT_ID"],
+  "api": { $api_block },
+  "appRoles": [
+    {
+      "id": "$ROLE_MANAGER_ID", "value": "Manager", "displayName": "Manager", "isEnabled": true,
+      "allowedMemberTypes": ["User"],
+      "description": "Create orders, change order status, edit products and stock, import files."
+    },
+    {
+      "id": "$ROLE_VIEWER_ID", "value": "Viewer", "displayName": "Viewer", "isEnabled": true,
+      "allowedMemberTypes": ["User"],
+      "description": "Read everything, including attachments, import history and exports."
     }
+  ],
+  "spa": { "redirectUris": ["$UI_ORIGIN", "http://localhost:5173"] },
+  "web": { "implicitGrantSettings": { "enableIdTokenIssuance": false, "enableAccessTokenIssuance": false } }
+}
+JSON
+
+  # The web app is pre-authorized for its own API, so users are not shown a consent screen.
+  az rest --method PATCH \
+    --uri "https://graph.microsoft.com/v1.0/applications/$app_object_id" \
+    --headers "Content-Type=application/json" \
+    --body @- >/dev/null <<JSON || echo "Note: could not pre-authorize the web app; users may see a one-time consent screen."
+{
+  "api": {
+    $api_block,
+    "preAuthorizedApplications": [{ "appId": "$APP_CLIENT_ID", "delegatedPermissionIds": ["$SCOPE_ID"] }]
   }
 }
-ENDJSON
+JSON
 
-aws apprunner update-service \
-  --service-arn "$SERVICE_ARN" \
-  --source-configuration file:///tmp/apprunner-update.json >/dev/null 2>&1
+  SP_OBJECT_ID=$(az ad sp list --filter "appId eq '$APP_CLIENT_ID'" --query "[0].id" -o tsv)
+  if [ -z "$SP_OBJECT_ID" ]; then
+    SP_OBJECT_ID=$(az ad sp create --id "$APP_CLIENT_ID" --query id -o tsv)
+  fi
+  # Only users who have been given a role can sign in at all.
+  az ad sp update --id "$SP_OBJECT_ID" --set appRoleAssignmentRequired=true >/dev/null
 
-echo "Waiting for CORS update..."
-while true; do
-  STATUS=$(aws apprunner describe-service --service-arn "$SERVICE_ARN" --query 'Service.Status' --output text)
-  if [ "$STATUS" = "RUNNING" ]; then break; fi
-  sleep 15
-done
+  echo "App registration ready. Sign-in is limited to users with the Manager or Viewer role."
+}
 
-# Clean up temp files
-rm -f /tmp/apprunner-source.json /tmp/apprunner-update.json
+grant_role() {
+  local user="$1" role="$2" role_id user_id
+  case "$role" in
+    Manager) role_id="$ROLE_MANAGER_ID" ;;
+    Viewer)  role_id="$ROLE_VIEWER_ID" ;;
+    *) fail "Role must be Manager or Viewer." ;;
+  esac
+  : "${SP_OBJECT_ID:=$(az ad sp list --display-name "$ENTRA_APP_NAME" --query "[0].id" -o tsv)}"
+  [ -n "$SP_OBJECT_ID" ] || fail "The app registration does not exist yet. Run: ./deploy.sh api"
+
+  if [ "$user" = "me" ]; then
+    user_id=$(az ad signed-in-user show --query id -o tsv)
+  else
+    user_id=$(az ad user show --id "$user" --query id -o tsv) || fail "No directory user '$user'."
+  fi
+
+  local existing
+  existing=$(az rest --method GET \
+    --uri "https://graph.microsoft.com/v1.0/servicePrincipals/$SP_OBJECT_ID/appRoleAssignedTo" \
+    --query "value[?principalId=='$user_id' && appRoleId=='$role_id'] | length(@)" -o tsv)
+  if [ "$existing" != "0" ]; then
+    echo "$user already has the $role role."
+    return
+  fi
+
+  az rest --method POST \
+    --uri "https://graph.microsoft.com/v1.0/servicePrincipals/$SP_OBJECT_ID/appRoleAssignedTo" \
+    --headers "Content-Type=application/json" \
+    --body "{\"principalId\":\"$user_id\",\"resourceId\":\"$SP_OBJECT_ID\",\"appRoleId\":\"$role_id\"}" >/dev/null
+  echo "$user now has the $role role. It takes effect the next time they sign in."
+}
+
+# ------------------------------------------------------------
+# The image GitHub Actions built for the commit being deployed.
+# ------------------------------------------------------------
+image_is_pullable() {
+  local tag="$1" token
+  token=$(curl -fsS "https://ghcr.io/token?scope=repository:${IMAGE_REPO}:pull" \
+    | python3 -c 'import sys, json; print(json.load(sys.stdin)["token"])') || return 1
+  curl -fsS -o /dev/null \
+    -H "Authorization: Bearer $token" \
+    -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.docker.distribution.manifest.list.v2+json" \
+    "https://ghcr.io/v2/${IMAGE_REPO}/manifests/${tag}"
+}
+
+resolve_image() {
+  local tag="${IMAGE_TAG:-$(git rev-parse HEAD)}"
+  API_IMAGE="ghcr.io/${IMAGE_REPO}:${tag}"
+  if ! image_is_pullable "$tag"; then
+    fail "Cannot pull $API_IMAGE without signing in.
+  - Has this commit been pushed, and has the CI workflow finished?  gh run list --limit 3
+  - Is the package public? A new package starts private:
+    https://github.com/users/joshuawinningham/packages/container/inventory-order-tracker-api/settings"
+  fi
+  echo "Image: $API_IMAGE"
+}
+
+# ------------------------------------------------------------
+# Azure resources (infra/main.bicep). Creating and updating are the same operation.
+# ------------------------------------------------------------
+provision() {
+  say "Azure resources"
+
+  # A new subscription has not used these services before.
+  local ns
+  for ns in Microsoft.App Microsoft.OperationalInsights Microsoft.Sql Microsoft.KeyVault \
+            Microsoft.Storage Microsoft.ManagedIdentity Microsoft.Consumption; do
+    if [ "$(az provider show --namespace "$ns" --query registrationState -o tsv)" != "Registered" ]; then
+      echo "Registering $ns..."
+      az provider register --namespace "$ns" --wait
+    fi
+  done
+
+  local admin_id admin_login budget_email
+  admin_id=$(az ad signed-in-user show --query id -o tsv)
+  admin_login=$(az ad signed-in-user show --query userPrincipalName -o tsv)
+  # Spending alerts go to the address you sign in to Azure with unless BUDGET_EMAIL is set.
+  budget_email="${BUDGET_EMAIL:-$(az account show --query user.name -o tsv)}"
+
+  az deployment sub create \
+    --name "$DEPLOYMENT_NAME" \
+    --location "$LOCATION" \
+    --template-file infra/main.bicep \
+    --parameters \
+      location="$LOCATION" \
+      sqlLocation="$SQL_LOCATION" \
+      resourceGroupName="$RESOURCE_GROUP" \
+      apiImage="$API_IMAGE" \
+      entraClientId="$APP_CLIENT_ID" \
+      sqlAdminLogin="$admin_login" \
+      sqlAdminObjectId="$admin_id" \
+      allowedOrigin="$UI_ORIGIN" \
+      budgetEmail="$budget_email" \
+      budgetAmount="$BUDGET_AMOUNT" \
+    --query "properties.provisioningState" -o tsv
+
+  read_outputs
+}
+
+read_outputs() {
+  local out
+  out=$(az deployment sub show --name "$DEPLOYMENT_NAME" --query properties.outputs -o json 2>/dev/null) \
+    || fail "Azure has not been set up yet. Run: ./deploy.sh api"
+  output() { echo "$out" | python3 -c "import sys, json; print(json.load(sys.stdin)['$1']['value'])"; }
+  API_URL=$(output apiUrl)
+  SQL_SERVER=$(output sqlServerName)
+  SQL_FQDN=$(output sqlServerFqdn)
+  DATABASE=$(output databaseName)
+  IDENTITY_NAME=$(output identityName)
+  IDENTITY_CLIENT_ID=$(output identityClientId)
+}
+
+# ------------------------------------------------------------
+# Database schema and demo data, applied as the signed-in admin. The running app's
+# identity is only ever given read/write on rows (see DatabaseSetup.cs).
+# ------------------------------------------------------------
+migrate() {
+  say "Database migrations"
+
+  # The server only accepts Azure-hosted callers. Open it to this machine for the
+  # duration of the migration, then close it again, even if the migration fails.
+  local my_ip rule="deploy-$(date +%s)"
+  my_ip=$(curl -fsS https://api.ipify.org)
+  az sql server firewall-rule create -g "$RESOURCE_GROUP" -s "$SQL_SERVER" -n "$rule" \
+    --start-ip-address "$my_ip" --end-ip-address "$my_ip" >/dev/null
+  trap 'az sql server firewall-rule delete -g "$RESOURCE_GROUP" -s "$SQL_SERVER" -n "'"$rule"'" >/dev/null || true' EXIT
+
+  # "Active Directory Default" signs in with your az login. No password is involved.
+  ASPNETCORE_ENVIRONMENT=Production \
+  ConnectionStrings__DefaultConnection="Server=tcp:$SQL_FQDN,1433;Database=$DATABASE;Authentication=Active Directory Default;Encrypt=True;TrustServerCertificate=False;Connect Timeout=90" \
+    dotnet run --project InventoryOrderTracker.Api --no-launch-profile -- \
+      --migrate --grant-app "$IDENTITY_NAME" --app-client-id "$IDENTITY_CLIENT_ID"
+
+  az sql server firewall-rule delete -g "$RESOURCE_GROUP" -s "$SQL_SERVER" -n "$rule" >/dev/null
+  trap - EXIT
+}
+
+deploy_api() {
+  require_azure
+  resolve_image
+  entra_setup
+  grant_role me Manager
+  provision
+  migrate
+
+  say "API"
+  echo "Waiting for $API_URL/health ..."
+  local i
+  for i in $(seq 1 30); do
+    if curl -fsS -m 30 "$API_URL/health" >/dev/null 2>&1; then
+      echo "API is healthy: $API_URL"
+      return
+    fi
+    sleep 5
+  done
+  fail "The API did not become healthy. Check: az containerapp logs show -g $RESOURCE_GROUP -n order-tracker-api"
+}
+
+# ------------------------------------------------------------
+# UI: build against the Azure API, publish to S3, refresh CloudFront.
+# ------------------------------------------------------------
+deploy_ui() {
+  say "UI build"
+
+  if [ -z "${API_URL:-}" ]; then
+    require_azure
+    read_outputs
+  fi
+  local tenant_id client_id
+  tenant_id=$(az account show --query tenantId -o tsv)
+  client_id="${APP_CLIENT_ID:-$(az ad app list --display-name "$ENTRA_APP_NAME" --query "[0].appId" -o tsv)}"
+  [ -n "$client_id" ] || fail "The app registration does not exist yet. Run: ./deploy.sh api"
+
+  # These identify the tenant and app to Microsoft's sign-in page. Every single-page app
+  # ships them to the browser; they are not secrets, but they stay out of the repository.
+  cat > order-tracker-ui/.env.production <<ENV
+VITE_API_URL=$API_URL
+VITE_AUTH_MODE=entra
+VITE_ENTRA_TENANT_ID=$tenant_id
+VITE_ENTRA_CLIENT_ID=$client_id
+ENV
+
+  (cd order-tracker-ui && npm ci && npm run build)
+
+  say "UI publish (S3 + CloudFront)"
+  aws s3 sync order-tracker-ui/dist/ "s3://$S3_BUCKET/" --delete --region "$AWS_REGION"
+
+  local dist_id
+  dist_id=$(aws cloudfront list-distributions \
+    --query "DistributionList.Items[?Origins.Items[0].DomainName=='$S3_BUCKET.s3.$AWS_REGION.amazonaws.com'].Id | [0]" \
+    --output text)
+  if [ -z "$dist_id" ] || [ "$dist_id" = "None" ]; then
+    fail "No CloudFront distribution serves s3://$S3_BUCKET. It is created once by hand; see README."
+  fi
+  # Serve the new build straight away instead of waiting for cached files to expire.
+  aws cloudfront create-invalidation --distribution-id "$dist_id" --paths "/*" >/dev/null
+  echo "UI published: $UI_ORIGIN"
+}
+
+status() {
+  require_azure
+  read_outputs
+  say "Where things are"
+  echo "UI:   $UI_ORIGIN"
+  echo "API:  $API_URL   (Swagger: $API_URL/swagger)"
+
+  say "Azure cost this month"
+  local sub
+  sub=$(az account show --query id -o tsv)
+  az rest --method POST \
+    --uri "https://management.azure.com/subscriptions/$sub/providers/Microsoft.CostManagement/query?api-version=2023-11-01" \
+    --headers "Content-Type=application/json" \
+    --body '{"type":"ActualCost","timeframe":"MonthToDate","dataset":{"granularity":"None","aggregation":{"totalCost":{"name":"Cost","function":"Sum"}},"grouping":[{"type":"Dimension","name":"ServiceName"}]}}' \
+    --query "properties.rows[].join(' ', [to_string([0]), [2], [1]])" -o tsv \
+    || echo "(Cost data is not available yet. A new subscription can take a day or two.)"
+
+  say "Free database allowance left this month (vCore-seconds, of 100,000)"
+  az monitor metrics list \
+    --resource "/subscriptions/$sub/resourceGroups/$RESOURCE_GROUP/providers/Microsoft.Sql/servers/$SQL_SERVER/databases/$DATABASE" \
+    --metric free_amount_remaining --interval PT1H --aggregation Minimum \
+    --query "value[0].timeseries[0].data[-1].minimum" -o tsv \
+    || echo "(Not available.)"
+}
+
+case "${1:-}" in
+  api)    deploy_api ;;
+  ui)     deploy_ui ;;
+  all)    deploy_api; deploy_ui ;;
+  grant)  [ $# -eq 3 ] || fail "Usage: ./deploy.sh grant USER Manager|Viewer"
+          require_azure; grant_role "$2" "$3" ;;
+  status) status ;;
+  *)      sed -n '4,16p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+esac
 
 echo ""
-echo "============================================"
-echo "Deployment complete!"
-echo "  API:      https://$API_URL/health"
-echo "  Frontend: https://$CF_DOMAIN"
-echo "============================================"
+echo "Done."
