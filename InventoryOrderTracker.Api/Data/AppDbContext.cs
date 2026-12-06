@@ -13,6 +13,9 @@ public class AppDbContext : DbContext
     public DbSet<OrderItem> OrderItems => Set<OrderItem>();
     public DbSet<StatusHistory> StatusHistories => Set<StatusHistory>();
 
+    /// <summary>Result rows of dbo.usp_ProductDemandReport; query with FromSql only.</summary>
+    public DbSet<ProductDemandRow> ProductDemand => Set<ProductDemandRow>();
+
     protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder)
     {
         // datetime2 stores no time zone, so values come back as DateTimeKind.Unspecified and
@@ -44,6 +47,13 @@ public class AppDbContext : DbContext
                 .HasConversion<string>()
                 .HasMaxLength(20);
 
+            // Serves the orders list filtered by status, newest first (GET /api/orders?status=):
+            // a seek on Status, rows already in CreatedAt order, and the listed columns
+            // included so the Orders table itself is never touched.
+            entity.HasIndex(o => new { o.Status, o.CreatedAt })
+                .IsDescending(false, true)
+                .IncludeProperties(o => new { o.CustomerName, o.UpdatedAt });
+
             entity.HasMany(o => o.Items)
                 .WithOne(i => i.Order)
                 .HasForeignKey(i => i.OrderId)
@@ -74,6 +84,13 @@ public class AppDbContext : DbContext
                 .HasConversion<string>()
                 .HasMaxLength(20);
             entity.Property(h => h.Note).HasMaxLength(500);
+        });
+
+        // Stored procedure result: no table or view behind it.
+        modelBuilder.Entity<ProductDemandRow>(entity =>
+        {
+            entity.HasNoKey().ToView(null);
+            entity.Property(r => r.DaysOfCover).HasPrecision(9, 1);
         });
 
         // Seed data

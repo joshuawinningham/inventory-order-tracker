@@ -48,6 +48,11 @@ namespace InventoryOrderTracker.Api.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("Status", "CreatedAt")
+                        .IsDescending(false, true);
+
+                    SqlServerIndexBuilderExtensions.IncludeProperties(b.HasIndex("Status", "CreatedAt"), new[] { "CustomerName", "UpdatedAt" });
+
                     b.ToTable("Orders");
                 });
 
@@ -195,6 +200,46 @@ namespace InventoryOrderTracker.Api.Migrations
                             Sku = "AZT-250",
                             UpdatedAt = new DateTime(2026, 1, 1, 0, 0, 0, 0, DateTimeKind.Utc)
                         });
+                });
+
+            modelBuilder.Entity("InventoryOrderTracker.Api.Models.ProductDemandRow", b =>
+                {
+                    b.Property<decimal?>("DaysOfCover")
+                        .HasPrecision(9, 1)
+                        .HasColumnType("decimal(9,1)");
+
+                    b.Property<long>("DemandRank")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<int>("OrderCount")
+                        .HasColumnType("int");
+
+                    b.Property<int>("ProductId")
+                        .HasColumnType("int");
+
+                    b.Property<int>("QuantityOnHand")
+                        .HasColumnType("int");
+
+                    b.Property<int>("ReorderThreshold")
+                        .HasColumnType("int");
+
+                    b.Property<string>("Sku")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<int>("UnitsAwaitingShipment")
+                        .HasColumnType("int");
+
+                    b.Property<int>("UnitsOrdered")
+                        .HasColumnType("int");
+
+                    b.ToTable((string)null);
+
+                    b.ToView(null, (string)null);
                 });
 
             modelBuilder.Entity("InventoryOrderTracker.Api.Models.StatusHistory", b =>
