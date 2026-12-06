@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../api/client';
 import type { Product, CreateOrderItemDto } from '../types';
+import { useAuth } from '../auth/useAuth';
+import ReadOnlyNotice from '../components/ReadOnlyNotice';
 
 interface LineItem extends CreateOrderItemDto {
   key: number;
@@ -14,6 +16,7 @@ function newLine(): LineItem {
 
 export default function NewOrderPage() {
   const navigate = useNavigate();
+  const { me } = useAuth();
   const [products, setProducts] = useState<Product[]>([]);
   const [customerName, setCustomerName] = useState('');
   const [items, setItems] = useState<LineItem[]>([newLine()]);
@@ -58,6 +61,15 @@ export default function NewOrderPage() {
 
   function stockFor(productId: number) {
     return products.find(p => p.id === productId)?.quantityOnHand;
+  }
+
+  if (!me.canManage) {
+    return (
+      <div className="max-w-2xl">
+        <h1 className="text-2xl font-bold mb-6">New Order</h1>
+        <ReadOnlyNotice action="create orders" />
+      </div>
+    );
   }
 
   return (

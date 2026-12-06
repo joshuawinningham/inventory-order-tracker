@@ -32,3 +32,6 @@ Thumbs.db
 
 # Local development services (generated sa password for the local SQL container)
 .dev-services.env
+
+# Local Claude Code settings
+.claude/

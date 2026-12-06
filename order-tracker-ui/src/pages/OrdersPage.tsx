@@ -3,12 +3,14 @@ import { useNavigate } from 'react-router-dom';
 import { api } from '../api/client';
 import type { Order, OrderStatus } from '../types';
 import StatusBadge from '../components/StatusBadge';
+import { useAuth } from '../auth/useAuth';
 
 const TABS: (OrderStatus | undefined)[] = [undefined, 'Pending', 'Processing', 'Shipped', 'Delivered'];
 const TAB_LABELS: Record<string, string> = { '': 'All', Pending: 'Pending', Processing: 'Processing', Shipped: 'Shipped', Delivered: 'Delivered' };
 
 export default function OrdersPage() {
   const navigate = useNavigate();
+  const { me } = useAuth();
   const [orders, setOrders] = useState<Order[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -32,9 +34,11 @@ export default function OrdersPage() {
     <div>
       <div className="flex items-center justify-between mb-6">
         <h1 className="text-2xl font-bold">Orders</h1>
-        <button onClick={() => navigate('/orders/new')} className="rounded bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700">
-          New Order
-        </button>
+        {me.canManage && (
+          <button onClick={() => navigate('/orders/new')} className="rounded bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700">
+            New Order
+          </button>
+        )}
       </div>
 
       {/* Filter tabs */}

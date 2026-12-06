@@ -4,6 +4,8 @@ import { api } from '../api/client';
 import type { Order, OrderStatus } from '../types';
 import StatusBadge from '../components/StatusBadge';
 import StatusTimeline from '../components/StatusTimeline';
+import Attachments from '../components/Attachments';
+import { useAuth } from '../auth/useAuth';
 
 const NEXT_STATUS: Partial<Record<OrderStatus, OrderStatus>> = {
   Pending: 'Processing',
@@ -13,6 +15,7 @@ const NEXT_STATUS: Partial<Record<OrderStatus, OrderStatus>> = {
 
 export default function OrderDetailPage() {
   const { id } = useParams<{ id: string }>();
+  const { me } = useAuth();
   const [order, setOrder] = useState<Order | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -100,8 +103,10 @@ export default function OrderDetailPage() {
             </table>
           </div>
 
+          <Attachments orderId={order.id} />
+
           {/* Advance status */}
-          {next && (
+          {next && me.canManage && (
             <div className="rounded-lg bg-white p-4 shadow-sm">
               <h2 className="text-sm font-semibold text-slate-500 uppercase mb-3">Advance Status</h2>
               <div className="flex flex-col gap-3 sm:flex-row sm:items-end">

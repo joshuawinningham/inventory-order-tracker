@@ -1,10 +1,13 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api/client';
 import type { Product, CreateProductDto } from '../types';
+import { useAuth } from '../auth/useAuth';
+import ReadOnlyNotice from '../components/ReadOnlyNotice';
 
 const empty: CreateProductDto = { name: '', sku: '', quantityOnHand: 0, reorderThreshold: 0 };
 
 export default function ProductsPage() {
+  const { me } = useAuth();
   const [products, setProducts] = useState<Product[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -65,8 +68,10 @@ export default function ProductsPage() {
     <div>
       <h1 className="text-2xl font-bold mb-6">Products</h1>
 
+      {!me.canManage && <div className="mb-6"><ReadOnlyNotice action="add or edit products" /></div>}
+
       {/* Add product form */}
-      <form onSubmit={handleAdd} className="mb-6 grid grid-cols-2 gap-3 items-end bg-white p-4 rounded-lg shadow-sm md:grid-cols-5">
+      {me.canManage && <form onSubmit={handleAdd} className="mb-6 grid grid-cols-2 gap-3 items-end bg-white p-4 rounded-lg shadow-sm md:grid-cols-5">
         <div>
           <label className="block text-xs font-medium text-slate-600 mb-1">Name</label>
           <input required className="w-full rounded border border-slate-300 px-2 py-1.5 text-sm" value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} />
@@ -86,7 +91,7 @@ export default function ProductsPage() {
         <button type="submit" disabled={saving} className="col-span-2 rounded bg-blue-600 px-4 py-1.5 md:col-span-1 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50">
           Add
         </button>
-      </form>
+      </form>}
 
       {error && <p className="mb-4 text-sm text-red-600">{error}</p>}
 
@@ -103,7 +108,7 @@ export default function ProductsPage() {
                 <th className="px-4 py-3">SKU</th>
                 <th className="px-4 py-3">Qty on Hand</th>
                 <th className="px-4 py-3">Reorder Threshold</th>
-                <th className="px-4 py-3">Actions</th>
+                {me.canManage && <th className="px-4 py-3">Actions</th>}
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -132,9 +137,11 @@ export default function ProductsPage() {
                           {low && <span className="ml-2 inline-block rounded-full bg-red-100 px-2 py-0.5 text-xs font-semibold text-red-700">Low Stock</span>}
                         </td>
                         <td className="px-4 py-2">{p.reorderThreshold}</td>
-                        <td className="px-4 py-2">
-                          <button onClick={() => startEdit(p)} className="rounded bg-slate-200 px-3 py-1 text-xs font-medium text-slate-700 hover:bg-slate-300">Edit</button>
-                        </td>
+                        {me.canManage && (
+                          <td className="px-4 py-2">
+                            <button onClick={() => startEdit(p)} className="rounded bg-slate-200 px-3 py-1 text-xs font-medium text-slate-700 hover:bg-slate-300">Edit</button>
+                          </td>
+                        )}
                       </>
                     )}
                   </tr>

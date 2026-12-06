@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { api } from '../api/client';
 import type { Product, Order } from '../types';
 import StatusBadge from '../components/StatusBadge';
+import DemandReport from '../components/DemandReport';
 
 export default function DashboardPage() {
   const navigate = useNavigate();
@@ -95,6 +96,8 @@ export default function DashboardPage() {
           )}
         </div>
       </div>
+
+      <DemandReport />
     </div>
   );
 }
