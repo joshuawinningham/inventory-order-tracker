@@ -193,7 +193,7 @@ Token validation is real: the tests sign tokens with their own key and the API v
 ```
 
 1. **Push to `main`.** GitHub Actions runs the tests, builds the UI, and publishes the API image to `ghcr.io` tagged with the commit. The package has to be made public once, after its first publish, so Azure can pull it without credentials.
-2. **`az login`, then `./deploy.sh api`.** It creates or updates the Entra ID app registration (roles, sign-in redirect addresses), deploys [`infra/main.bicep`](infra/main.bicep), then applies EF Core migrations as the signed-in admin and grants the API's managed identity its row-level access. The database server only accepts Azure-hosted callers, so the script opens it to the deploying machine for the length of the migration and closes it again.
+2. **`az login`, then `./deploy.sh api`.** It creates or updates the Entra ID app registration (roles, sign-in redirect addresses), deploys [`infra/main.bicep`](infra/main.bicep), then applies EF Core migrations as the signed-in admin and grants the API's managed identity its read and write access. The database server only accepts Azure-hosted callers, so the script opens it to the deploying machine for the length of the migration and closes it again.
 3. **`./deploy.sh ui`.** It builds the UI with the API address and sign-in identifiers, syncs it to S3 and invalidates the CloudFront cache.
 4. **`./deploy.sh grant someone@yourtenant.onmicrosoft.com Viewer`** gives a directory user a role.
 
