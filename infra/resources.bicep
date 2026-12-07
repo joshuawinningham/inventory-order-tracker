@@ -139,8 +139,8 @@ resource database 'Microsoft.Sql/servers/databases@2023-08-01' = {
   properties: {
     useFreeLimit: true
     freeLimitExhaustionBehavior: 'AutoPause'
-    // Serverless: pauses after 15 idle minutes, bills (against the allowance) per second.
-    autoPauseDelay: 15
+    // Serverless: pauses when idle and bills (against the allowance) per second. The free
+    // offer only accepts the default auto-pause delay of one hour, so it is not set here.
     minCapacity: json('0.5')
     maxSizeBytes: 34359738368
     requestedBackupStorageRedundancy: 'Local'
