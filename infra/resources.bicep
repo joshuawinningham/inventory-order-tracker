@@ -351,8 +351,106 @@ resource api 'Microsoft.App/containerApps@2024-03-01' = {
   ]
 }
 
+// ---------------------------------------------------------------------------
+// Automatic stop: Azure has no spending cap on pay-as-you-go, so the budget in main.bicep
+// calls this action group when the month's spend reaches its stop threshold. The action
+// group runs a Logic App whose only step is to stop the Container App, the one resource
+// here that can bill more than pennies. A stopped app runs no replicas and costs nothing.
+// Start it again with: ./deploy.sh start
+//
+// The Logic App signs in to Azure as its own managed identity, and that identity holds a
+// custom role that allows exactly one action on exactly one resource: stop this app.
+// Logic Apps bills per run (the first 4,000 actions a month are free), so this is free
+// while it waits and free when it fires.
+// ---------------------------------------------------------------------------
+resource stopApi 'Microsoft.Logic/workflows@2019-05-01' = {
+  name: 'order-tracker-stop-api'
+  location: location
+  identity: {
+    type: 'SystemAssigned'
+  }
+  properties: {
+    state: 'Enabled'
+    definition: {
+      '$schema': 'https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#'
+      contentVersion: '1.0.0.0'
+      triggers: {
+        budget: {
+          type: 'Request'
+          kind: 'Http'
+          inputs: {
+            schema: {}
+          }
+        }
+      }
+      actions: {
+        stop_container_app: {
+          type: 'Http'
+          inputs: {
+            method: 'POST'
+            uri: '${az.environment().resourceManager}${substring(api.id, 1)}/stop?api-version=2024-03-01'
+            authentication: {
+              type: 'ManagedServiceIdentity'
+              audience: az.environment().resourceManager
+            }
+          }
+          // Azure answers "accepted" and stops the app in the background. Without this the
+          // Logic App would poll for the result, which its one-action role cannot read.
+          operationOptions: 'DisableAsyncPattern'
+        }
+      }
+    }
+  }
+}
+
+resource stopApiRole 'Microsoft.Authorization/roleDefinitions@2022-04-01' = {
+  name: guid(resourceGroup().id, 'stop-api')
+  properties: {
+    roleName: 'Order Tracker: stop the API (${suffix})'
+    description: 'Stop the Order Tracker container app. Nothing else.'
+    type: 'CustomRole'
+    assignableScopes: [resourceGroup().id]
+    permissions: [
+      {
+        actions: ['Microsoft.App/containerApps/stop/action']
+        notActions: []
+      }
+    ]
+  }
+}
+
+resource stopApiAccess 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  scope: api
+  name: guid(api.id, stopApi.id, stopApiRole.id)
+  properties: {
+    principalId: stopApi.identity.principalId
+    principalType: 'ServicePrincipal'
+    roleDefinitionId: stopApiRole.id
+  }
+}
+
+resource stopApiActions 'Microsoft.Insights/actionGroups@2023-01-01' = {
+  name: 'order-tracker-stop-api'
+  location: 'Global'
+  properties: {
+    groupShortName: 'ot-stop-api'
+    enabled: true
+    logicAppReceivers: [
+      {
+        name: 'stop-api'
+        resourceId: stopApi.id
+        // The address Azure calls to run the Logic App. It is read from Azure at deploy
+        // time and stored only in the action group, never in this repository.
+        callbackUrl: listCallbackUrl('${stopApi.id}/triggers/budget', '2019-05-01').value
+        useCommonAlertSchema: false
+      }
+    ]
+  }
+}
+
 output apiUrl string = 'https://${api.properties.configuration.ingress.fqdn}'
 output containerAppName string = api.name
+output stopActionGroupId string = stopApiActions.id
 output sqlServerName string = sqlServer.name
 output sqlServerFqdn string = sqlServer.properties.fullyQualifiedDomainName
 output databaseName string = databaseName

@@ -15,6 +15,7 @@ set -euo pipefail
 #   ./deploy.sh all                    api, then ui.
 #   ./deploy.sh grant USER ROLE        Give a directory user the Manager or Viewer role.
 #   ./deploy.sh status                 URLs, this month's Azure cost, free database time left.
+#   ./deploy.sh start                  Start the API again after the budget stopped it.
 #
 # Prerequisites:
 #   - az login        (Azure; the signed-in user becomes the database admin)
@@ -37,6 +38,10 @@ DEPLOYMENT_NAME="order-tracker"
 ENTRA_APP_NAME="Inventory Order Tracker"
 IMAGE_REPO="joshuawinningham/inventory-order-tracker-api"
 BUDGET_AMOUNT="${BUDGET_AMOUNT:-10}"
+# The API is stopped automatically when the month's Azure spend reaches this share of the
+# budget: 50% of $10 is $5. See "Automatic stop" in infra/resources.bicep.
+STOP_API_AT_PERCENT="${STOP_API_AT_PERCENT:-50}"
+CONTAINER_APP="order-tracker-api"
 
 # Fixed IDs for the two app roles and the API permission. They only need to be unique
 # inside the app registration, so they are the same in every tenant and are not secrets.
@@ -215,7 +220,8 @@ provision() {
   # A new subscription has not used these services before.
   local ns
   for ns in Microsoft.App Microsoft.OperationalInsights Microsoft.Sql Microsoft.KeyVault \
-            Microsoft.Storage Microsoft.ManagedIdentity Microsoft.Consumption Microsoft.Insights; do
+            Microsoft.Storage Microsoft.ManagedIdentity Microsoft.Consumption Microsoft.Insights \
+            Microsoft.Logic; do
     if [ "$(az provider show --namespace "$ns" --query registrationState -o tsv)" != "Registered" ]; then
       echo "Registering $ns..."
       az provider register --namespace "$ns" --wait
@@ -253,6 +259,7 @@ provision() {
       allowedOrigin="$UI_ORIGIN" \
       budgetEmail="$budget_email" \
       budgetAmount="$BUDGET_AMOUNT" \
+      stopApiAtPercent="$STOP_API_AT_PERCENT" \
     --query "properties.provisioningState" -o tsv
 
   read_outputs
@@ -308,15 +315,13 @@ migrate() {
   trap - EXIT
 }
 
-deploy_api() {
-  require_azure
-  resolve_image
-  entra_setup
-  grant_role me Manager
-  provision
-  migrate
+# "Running" or "Stopped". Stopped means the budget's automatic stop fired (or someone
+# stopped the app by hand). A stopped app runs nothing and costs nothing.
+api_state() {
+  az containerapp show -g "$RESOURCE_GROUP" -n "$CONTAINER_APP" --query properties.runningStatus -o tsv
+}
 
-  say "API"
+wait_for_health() {
   echo "Waiting for $API_URL/health ..."
   local i
   for i in $(seq 1 30); do
@@ -326,7 +331,41 @@ deploy_api() {
     fi
     sleep 5
   done
-  fail "The API did not become healthy. Check: az containerapp logs show -g $RESOURCE_GROUP -n order-tracker-api"
+  fail "The API did not become healthy. Check: az containerapp logs show -g $RESOURCE_GROUP -n $CONTAINER_APP"
+}
+
+start_api() {
+  require_azure
+  read_outputs
+  say "API"
+  if [ "$(api_state)" != "Stopped" ]; then
+    echo "The API is not stopped. Nothing to do."
+    return
+  fi
+  local sub
+  sub=$(az account show --query id -o tsv)
+  az rest --method post \
+    --url "https://management.azure.com/subscriptions/$sub/resourceGroups/$RESOURCE_GROUP/providers/Microsoft.App/containerApps/$CONTAINER_APP/start?api-version=2024-03-01" >/dev/null
+  echo "Start requested."
+  wait_for_health
+  echo "If the budget stopped it, check what was spent before leaving it running: ./deploy.sh status"
+}
+
+deploy_api() {
+  require_azure
+  resolve_image
+  entra_setup
+  grant_role me Manager
+  provision
+  migrate
+
+  say "API"
+  if [ "$(api_state)" = "Stopped" ]; then
+    echo "Deployed, but the API is stopped (by the budget's automatic stop, or by hand)."
+    echo "Start it with: ./deploy.sh start"
+    return
+  fi
+  wait_for_health
 }
 
 # ------------------------------------------------------------
@@ -376,6 +415,10 @@ status() {
   say "Where things are"
   echo "UI:   $UI_ORIGIN"
   echo "API:  $API_URL   (Swagger: $API_URL/swagger)"
+  if [ "$(api_state)" = "Stopped" ]; then
+    echo "      STOPPED. The budget stops the API when the month's spend reaches ${STOP_API_AT_PERCENT}% of \$${BUDGET_AMOUNT}."
+    echo "      Start it again with: ./deploy.sh start"
+  fi
 
   say "Azure cost this month (amount, service, currency)"
   local sub
@@ -402,7 +445,8 @@ case "${1:-}" in
   grant)  [ $# -eq 3 ] || fail "Usage: ./deploy.sh grant USER Manager|Viewer"
           require_azure; grant_role "$2" "$3" ;;
   status) status ;;
-  *)      sed -n '4,16p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+  start)  start_api ;;
+  *)      sed -n '4,18p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac
 
 echo ""

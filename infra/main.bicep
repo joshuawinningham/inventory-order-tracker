@@ -31,11 +31,16 @@ param sqlAdminObjectId string
 @description('Origin of the React app (the CloudFront URL), allowed to call the API from a browser.')
 param allowedOrigin string
 
-@description('Where the spending alerts go. Empty skips the budget.')
+@description('Where the spending alerts go. Empty sends no email; the automatic stop still works.')
 param budgetEmail string = ''
 
 @description('Monthly budget in USD. Alerts fire at 10%, 50% and 100% of it.')
 param budgetAmount int = 10
+
+@description('Percent of the budget at which the API is stopped automatically. 50% of $10 is $5.')
+@minValue(1)
+@maxValue(100)
+param stopApiAtPercent int = 50
 
 @description('Budgets must start on the first of a month.')
 param budgetStart string = utcNow('yyyy-MM-01')
@@ -59,9 +64,56 @@ module app 'resources.bicep' = {
   }
 }
 
-// A budget only sends email; Azure has no hard spending cap on pay-as-you-go. It covers
-// the whole subscription so it also catches anything created outside this template.
-resource budget 'Microsoft.Consumption/budgets@2023-11-01' = if (!empty(budgetEmail)) {
+// Azure has no hard spending cap on pay-as-you-go, so the budget does two things: it sends
+// email, and at the stop threshold it calls the action group in resources.bicep, which
+// stops the API. It covers the whole subscription so the emails also catch anything
+// created outside this template.
+//
+// The stop is not instant. Azure evaluates budgets about once a day on cost data that is
+// 8 to 24 hours old, so spending can run roughly a day past the threshold before it fires.
+var stopNotification = {
+  stopApi: {
+    enabled: true
+    operator: 'GreaterThanOrEqualTo'
+    threshold: stopApiAtPercent
+    thresholdType: 'Actual'
+    contactEmails: []
+    contactGroups: [app.outputs.stopActionGroupId]
+  }
+}
+
+var emailNotifications = {
+  actual10Percent: {
+    enabled: true
+    operator: 'GreaterThanOrEqualTo'
+    threshold: 10
+    thresholdType: 'Actual'
+    contactEmails: [budgetEmail]
+  }
+  actual50Percent: {
+    enabled: true
+    operator: 'GreaterThanOrEqualTo'
+    threshold: 50
+    thresholdType: 'Actual'
+    contactEmails: [budgetEmail]
+  }
+  actual100Percent: {
+    enabled: true
+    operator: 'GreaterThanOrEqualTo'
+    threshold: 100
+    thresholdType: 'Actual'
+    contactEmails: [budgetEmail]
+  }
+  forecast100Percent: {
+    enabled: true
+    operator: 'GreaterThanOrEqualTo'
+    threshold: 100
+    thresholdType: 'Forecasted'
+    contactEmails: [budgetEmail]
+  }
+}
+
+resource budget 'Microsoft.Consumption/budgets@2023-11-01' = {
   name: 'order-tracker-monthly'
   properties: {
     category: 'Cost'
@@ -70,36 +122,7 @@ resource budget 'Microsoft.Consumption/budgets@2023-11-01' = if (!empty(budgetEm
     timePeriod: {
       startDate: budgetStart
     }
-    notifications: {
-      actual10Percent: {
-        enabled: true
-        operator: 'GreaterThanOrEqualTo'
-        threshold: 10
-        thresholdType: 'Actual'
-        contactEmails: [budgetEmail]
-      }
-      actual50Percent: {
-        enabled: true
-        operator: 'GreaterThanOrEqualTo'
-        threshold: 50
-        thresholdType: 'Actual'
-        contactEmails: [budgetEmail]
-      }
-      actual100Percent: {
-        enabled: true
-        operator: 'GreaterThanOrEqualTo'
-        threshold: 100
-        thresholdType: 'Actual'
-        contactEmails: [budgetEmail]
-      }
-      forecast100Percent: {
-        enabled: true
-        operator: 'GreaterThanOrEqualTo'
-        threshold: 100
-        thresholdType: 'Forecasted'
-        contactEmails: [budgetEmail]
-      }
-    }
+    notifications: union(stopNotification, empty(budgetEmail) ? {} : emailNotifications)
   }
 }
 
