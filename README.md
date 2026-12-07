@@ -12,7 +12,7 @@ The React UI is hosted on AWS (S3 + CloudFront). The API runs on Azure: Containe
 
 ![Dashboard](docs/dashboard.png)
 
-![Order detail with status timeline](docs/order-detail.png)
+![Order detail with an attachment and the status timeline](docs/order-detail.png)
 
 ## Features
 
