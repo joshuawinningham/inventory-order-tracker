@@ -215,7 +215,7 @@ provision() {
   # A new subscription has not used these services before.
   local ns
   for ns in Microsoft.App Microsoft.OperationalInsights Microsoft.Sql Microsoft.KeyVault \
-            Microsoft.Storage Microsoft.ManagedIdentity Microsoft.Consumption; do
+            Microsoft.Storage Microsoft.ManagedIdentity Microsoft.Consumption Microsoft.Insights; do
     if [ "$(az provider show --namespace "$ns" --query registrationState -o tsv)" != "Registered" ]; then
       echo "Registering $ns..."
       az provider register --namespace "$ns" --wait
