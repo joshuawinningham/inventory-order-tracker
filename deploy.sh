@@ -384,15 +384,15 @@ status() {
     --uri "https://management.azure.com/subscriptions/$sub/providers/Microsoft.CostManagement/query?api-version=2023-11-01" \
     --headers "Content-Type=application/json" \
     --body '{"type":"ActualCost","timeframe":"MonthToDate","dataset":{"granularity":"None","aggregation":{"totalCost":{"name":"Cost","function":"Sum"}},"grouping":[{"type":"Dimension","name":"ServiceName"}]}}' \
-    --query "properties.rows" -o tsv \
+    --query "properties.rows" -o tsv 2>/dev/null \
     || echo "(Cost data is not available yet. A new subscription can take a day or two.)"
 
   say "Free database allowance left this month (vCore-seconds, of 100,000)"
   az monitor metrics list \
     --resource "/subscriptions/$sub/resourceGroups/$RESOURCE_GROUP/providers/Microsoft.Sql/servers/$SQL_SERVER/databases/$DATABASE" \
     --metric free_amount_remaining --interval PT1H --aggregation Minimum \
-    --query "value[0].timeseries[0].data[-1].minimum" -o tsv \
-    || echo "(Not available.)"
+    --query "value[0].timeseries[0].data[-1].minimum" -o tsv 2>/dev/null \
+    || echo "(Azure does not report this for the database yet. The portal shows it: SQL database > Overview > Free amount remaining.)"
 }
 
 case "${1:-}" in
