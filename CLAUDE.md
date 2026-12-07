@@ -72,7 +72,10 @@ npm run lint && npm run build
 ```bash
 ./deploy.sh api                       # Entra app registration, Azure resources (Bicep), migrations
 ./deploy.sh ui                        # build against the Azure API, publish to S3 + CloudFront
+./deploy.sh start                     # start the API again after the budget's automatic stop
 ```
+
+The subscription budget stops the Container App when the month's spend reaches $5 (budget → action group → Logic App with a one-action custom role). `./deploy.sh status` shows when it is stopped.
 
 ## Data Model
 

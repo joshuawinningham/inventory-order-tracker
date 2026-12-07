@@ -108,7 +108,9 @@ The target is $0 a month, and nothing has a fixed monthly fee.
 | Log Analytics | First 5 GB a month free; a daily cap keeps it inside that |
 | S3 + CloudFront | Unchanged from before |
 
-Guard rails: one replica at most, so the worst case for the API is one small container running all month (about $14); the database cannot bill at all; and a subscription budget emails at 10%, 50% and 100% of $10. A budget only alerts. Azure has no hard spending cap on a pay-as-you-go subscription, which is why the limits above are built into the resources themselves.
+Guard rails: one replica at most, so the worst case for the API is one small container running all month (about $14); the database cannot bill at all; and a subscription budget emails at 10%, 50% and 100% of $10.
+
+Azure has no hard spending cap on a pay-as-you-go subscription, so the budget also acts as one. When the month's spend reaches $5, the budget calls an action group, which runs a Logic App whose single step stops the Container App, the only resource here that can bill more than pennies. The Logic App signs in with its own managed identity, and that identity holds a custom role allowing one action on one resource: stop this app. It is not instant. Azure evaluates budgets about once a day on cost data that is 8 to 24 hours old, so spend can run roughly a day (about 50 cents at the worst-case rate) past the threshold. `./deploy.sh start` brings the API back.
 
 The trade-off is the cold start, and that the free database allowance is finite: at the minimum compute size it is roughly 55 hours of being awake per month. If a month's traffic used all of it, the demo's data would be unavailable until the next month while everything else stayed up. `./deploy.sh status` shows what is left.
 
@@ -187,6 +189,7 @@ Token validation is real: the tests sign tokens with their own key and the API v
 ./deploy.sh api      # Azure: app registration, resources, database migrations
 ./deploy.sh ui       # AWS: build against the Azure API, publish to S3 + CloudFront
 ./deploy.sh status   # URLs, month-to-date Azure cost, free database time left
+./deploy.sh start    # start the API again after the budget stopped it
 ```
 
 1. **Push to `main`.** GitHub Actions runs the tests, builds the UI, and publishes the API image to `ghcr.io` tagged with the commit. The package has to be made public once, after its first publish, so Azure can pull it without credentials.
