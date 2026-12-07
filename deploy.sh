@@ -287,10 +287,22 @@ migrate() {
   trap 'az sql server firewall-rule delete -g "$RESOURCE_GROUP" -s "$SQL_SERVER" -n "'"$rule"'" >/dev/null || true' EXIT
 
   # "Active Directory Default" signs in with your az login. No password is involved.
-  ASPNETCORE_ENVIRONMENT=Production \
-  ConnectionStrings__DefaultConnection="Server=tcp:$SQL_FQDN,1433;Database=$DATABASE;Authentication=Active Directory Default;Encrypt=True;TrustServerCertificate=False;Connect Timeout=90" \
-    dotnet run --project InventoryOrderTracker.Api --no-launch-profile -- \
-      --migrate --grant-app "$IDENTITY_NAME" --app-client-id "$IDENTITY_CLIENT_ID"
+  # AZURE_TOKEN_CREDENTIALS limits the sign-in to the Azure CLI. Left to try every
+  # credential type in turn, the client takes so long that the server drops the login.
+  # A new firewall rule can also take a minute or two to apply, so the command is
+  # repeated until it gets through. It is safe to repeat.
+  local attempt
+  for attempt in 1 2 3 4 5 6; do
+    if ASPNETCORE_ENVIRONMENT=Production AZURE_TOKEN_CREDENTIALS=AzureCliCredential \
+       ConnectionStrings__DefaultConnection="Server=tcp:$SQL_FQDN,1433;Database=$DATABASE;Authentication=Active Directory Default;Encrypt=True;TrustServerCertificate=False;Connect Timeout=90" \
+         dotnet run --project InventoryOrderTracker.Api --no-launch-profile -- \
+           --migrate --grant-app "$IDENTITY_NAME" --app-client-id "$IDENTITY_CLIENT_ID"; then
+      break
+    fi
+    [ "$attempt" -lt 6 ] || fail "Migrations did not run. The error is above."
+    echo "Could not reach the database yet (attempt $attempt of 6). Trying again in 30 seconds..."
+    sleep 30
+  done
 
   az sql server firewall-rule delete -g "$RESOURCE_GROUP" -s "$SQL_SERVER" -n "$rule" >/dev/null
   trap - EXIT
