@@ -9,7 +9,7 @@
 targetScope = 'subscription'
 
 @description('Region for everything except (optionally) the database.')
-param location string = 'eastus2'
+param location string = 'centralus'
 
 @description('Region for the SQL server. New subscriptions are sometimes refused SQL in a busy region.')
 param sqlLocation string = location

@@ -31,7 +31,7 @@ cd "$(dirname "$0")"
 
 # ---- Azure ----
 RESOURCE_GROUP="${AZURE_RESOURCE_GROUP:-order-tracker}"
-LOCATION="${AZURE_LOCATION:-eastus2}"
+LOCATION="${AZURE_LOCATION:-centralus}"
 SQL_LOCATION="${AZURE_SQL_LOCATION:-$LOCATION}"
 DEPLOYMENT_NAME="order-tracker"
 ENTRA_APP_NAME="Inventory Order Tracker"
@@ -221,6 +221,16 @@ provision() {
       az provider register --namespace "$ns" --wait
     fi
   done
+
+  # Azure closes busy regions to new SQL servers, per subscription. Asking first turns a
+  # failure ten minutes into the deployment into a message before anything is created.
+  local sub sql_status
+  sub=$(az account show --query id -o tsv)
+  sql_status=$(az rest --method get \
+    --url "https://management.azure.com/subscriptions/$sub/providers/Microsoft.Sql/locations/$SQL_LOCATION/capabilities?api-version=2023-08-01" \
+    --query status -o tsv)
+  [ "$sql_status" = "Available" ] || [ "$sql_status" = "Default" ] \
+    || fail "Azure is not accepting new SQL servers in '$SQL_LOCATION' for this subscription. Pick another region: AZURE_LOCATION=westus3 ./deploy.sh api"
 
   local admin_id admin_login budget_email
   admin_id=$(az ad signed-in-user show --query id -o tsv)
