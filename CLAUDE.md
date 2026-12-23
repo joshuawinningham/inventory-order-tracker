@@ -16,4 +16,4 @@ Public repo. Never commit secrets, tenant IDs or client IDs. See `README.md` for
 
 ## Operations
 
-Use `./deploy.sh status` to diagnose downtime. The $5 monthly Azure budget can stop the app. Preserve that protection. Deployment targets are `api` for Azure and `ui` for S3 plus CloudFront. Use `start` only for an intended restart.
+Use `./deploy.sh status` to diagnose downtime. The Azure budget is $10 a month, and the API stops automatically at 50% of it ($5). Preserve that protection. Deployment targets are `api` for Azure and `ui` for S3 plus CloudFront. Use `start` only for an intended restart.
